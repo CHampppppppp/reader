@@ -30,6 +30,20 @@ final class ReaderCloseButton: NSButton {
 }
 
 final class ReaderDragHandle: NSView {
+    private let mouseLocation: () -> NSPoint
+    private var dragOffset: NSPoint?
+
+    init(frame: NSRect = .zero, mouseLocation: @escaping () -> NSPoint = { NSEvent.mouseLocation }) {
+        self.mouseLocation = mouseLocation
+        super.init(frame: frame)
+    }
+
+    required init?(coder: NSCoder) {
+        mouseLocation = { NSEvent.mouseLocation }
+        super.init(coder: coder)
+    }
+
+    override var mouseDownCanMoveWindow: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func resetCursorRects() {
@@ -37,8 +51,21 @@ final class ReaderDragHandle: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        dragOffset = nil
         guard let window, window.attachedSheet == nil, NSApp.modalWindow == nil else { return }
-        window.performDrag(with: event)
+        let mouse = window.convertPoint(toScreen: event.locationInWindow)
+        dragOffset = NSPoint(x: mouse.x - window.frame.minX, y: mouse.y - window.frame.minY)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let window, let dragOffset else { return }
+        // Queued events can refer to the window's previous origin.
+        let mouse = mouseLocation()
+        window.setFrameOrigin(NSPoint(x: mouse.x - dragOffset.x, y: mouse.y - dragOffset.y))
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        dragOffset = nil
     }
 
     override func draw(_ dirtyRect: NSRect) {

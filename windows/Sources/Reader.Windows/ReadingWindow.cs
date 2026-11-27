@@ -62,11 +62,11 @@ internal sealed class ReadingWindow : Window
         browser.DefaultBackgroundColor = System.Drawing.Color.Transparent;
         var surface = new Grid();
         surface.Children.Add(browser);
-        var dragHandle = new Border
+        var dragHandle = new WindowDragHandle
         {
             Width = 64,
             Height = 20,
-            Margin = new Thickness(0, 4, 0, 0),
+            Margin = new Thickness(0, 12, 0, 0),
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Top,
             // A fully transparent pixel can pass clicks through a layered window.
@@ -82,12 +82,6 @@ internal sealed class ReadingWindow : Window
                 Background = new SolidColorBrush(Color.FromArgb(217, 128, 128, 128)),
                 CornerRadius = new CornerRadius(2)
             }
-        };
-        dragHandle.MouseLeftButtonDown += (_, e) =>
-        {
-            if (e.LeftButton != MouseButtonState.Pressed) return;
-            e.Handled = true;
-            DragMove();
         };
         surface.Children.Add(dragHandle);
         var mouseCloseButton = new Button();

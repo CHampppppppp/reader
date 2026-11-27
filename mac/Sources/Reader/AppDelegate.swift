@@ -111,7 +111,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return ReaderPolicy.isWeRead(url) && url.path.hasPrefix("/web/reader/")
         }
         NSLayoutConstraint.activate([
-            dragHandle.topAnchor.constraint(equalTo: content.topAnchor, constant: 4),
+            dragHandle.topAnchor.constraint(equalTo: content.topAnchor, constant: 12),
             dragHandle.centerXAnchor.constraint(equalTo: content.centerXAnchor),
             dragHandle.widthAnchor.constraint(equalToConstant: 64),
             dragHandle.heightAnchor.constraint(equalToConstant: 20),

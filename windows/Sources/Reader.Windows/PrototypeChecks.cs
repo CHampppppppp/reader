@@ -84,6 +84,7 @@ internal static class PrototypeChecks
             })()
             """);
         Check(result == "true", "DOM appearance and first measurement");
+        await VerifyWindowMoveAsync(window, core);
         await VerifyDefaultWheelAsync(window, browser);
         var closeButton = ((Grid)window.Content).Children.OfType<Button>().Single();
         Check(closeButton.IsVisible, "mouse hide button is visible by default");
@@ -179,6 +180,26 @@ internal static class PrototypeChecks
         await execution.WaitAsync(TimeSpan.FromSeconds(5));
         await idle.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Console.WriteLine("PASS: offline prototype checks; desktop composition and input still require manual verification.");
+    }
+
+    private static async Task VerifyWindowMoveAsync(ReadingWindow window, CoreWebView2 core)
+    {
+        const string geometry = "JSON.stringify([innerWidth, innerHeight, window.turns])";
+        string initialGeometry = await core.ExecuteScriptAsync(geometry);
+        nint handle = new WindowInteropHelper(window).Handle;
+        var origin = window.PointToScreen(new System.Windows.Point());
+        double width = window.ActualWidth, height = window.ActualHeight;
+        int left = (int)origin.X, top = (int)origin.Y;
+        var target = new System.Windows.Point(left + 24, top + 16);
+        try
+        {
+            Check(WindowDragHandle.MoveWindow(handle, (int)target.X, (int)target.Y), "move reader window");
+            Check(window.PointToScreen(new System.Windows.Point()) == target, "window position follows drag");
+            Check(window.ActualWidth == width && window.ActualHeight == height &&
+                await core.ExecuteScriptAsync(geometry) == initialGeometry,
+                "move preserves window size and live WebView2 viewport");
+        }
+        finally { WindowDragHandle.MoveWindow(handle, left, top); }
     }
 
     private static async Task VerifyMousePassthroughAsync(ReadingWindow reader, Button closeButton)

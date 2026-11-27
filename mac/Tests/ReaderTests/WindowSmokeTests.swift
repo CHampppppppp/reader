@@ -4,6 +4,8 @@ import WebKit
 final class SmokeDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessageHandler {
     private var window: ReadingPanel!
     private var webView: WKWebView!
+    private var dragHandle: ReaderDragHandle!
+    private var mouseLocation = NSPoint.zero
     private var didStart = false
     private var webCompleted = false
     private var hiddenDuringWork = false
@@ -11,14 +13,21 @@ final class SmokeDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Isolated, offscreen fixture: no website, account, cookies, or user preferences.
         window = ReadingPanel(contentRect: NSRect(x: -10000, y: -10000, width: 400, height: 400),
-                         styleMask: [.borderless], backing: .buffered, defer: false)
+                         styleMask: [.borderless, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.userContentController.add(self, name: "busyStarted")
         webView = WKWebView(frame: window.contentView!.bounds, configuration: configuration)
         webView.navigationDelegate = self
-        window.contentView = webView
+        let content = NSView(frame: webView.frame)
+        webView.autoresizingMask = [.width, .height]
+        content.addSubview(webView)
+        dragHandle = ReaderDragHandle(frame: NSRect(x: 168, y: 368, width: 64, height: 20)) { [unowned self] in
+            self.mouseLocation
+        }
+        content.addSubview(dragHandle)
+        window.contentView = content
         window.wheelContentView = webView
         window.orderFrontRegardless()
         webView.loadHTMLString("<html><body>Isolated window lifecycle test</body></html>", baseURL: nil)
@@ -39,8 +48,41 @@ final class SmokeDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate
                         self.fail("Native wheel page keys did not reach WebKit")
                     }
                     print("PASS: native wheel page keys reach WebKit once each")
-                    self.testBusyHide()
+                    self.testWindowDrag()
                 }
+            }
+        }
+    }
+
+    private func testWindowDrag() {
+        let geometry = "JSON.stringify([innerWidth, innerHeight, window.pageKeys])"
+        webView.evaluateJavaScript(geometry) { result, error in
+            guard error == nil, let initialGeometry = result as? String else { self.fail("Cannot read initial viewport") }
+            let frame = self.window.frame
+            let start = self.dragHandle.convert(NSPoint(x: 32, y: 10), to: nil)
+            let screenStart = self.window.convertPoint(toScreen: start)
+            func event(_ type: NSEvent.EventType, at point: NSPoint) -> NSEvent {
+                NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                    windowNumber: self.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+            }
+            self.dragHandle.mouseDown(with: event(.leftMouseDown, at: start))
+            for offset in [NSPoint(x: 16, y: -10), NSPoint(x: 31, y: -24)] {
+                self.mouseLocation = NSPoint(x: screenStart.x + offset.x, y: screenStart.y + offset.y)
+                self.dragHandle.mouseDragged(with: event(.leftMouseDragged, at: NSPoint(x: start.x + offset.x, y: start.y + offset.y)))
+                guard self.window.frame == NSRect(origin: NSPoint(x: frame.minX + offset.x, y: frame.minY + offset.y),
+                    size: frame.size) else { self.fail("Dragging the handle must move the window without resizing it") }
+            }
+            let moved = self.window.frame
+            self.dragHandle.mouseUp(with: event(.leftMouseUp, at: start))
+            self.mouseLocation.x += 10
+            self.dragHandle.mouseDragged(with: event(.leftMouseDragged, at: NSPoint(x: start.x + 10, y: start.y)))
+            guard self.window.frame == moved else { self.fail("Mouse up must end the drag") }
+            self.webView.evaluateJavaScript(geometry) { result, error in
+                guard error == nil, result as? String == initialGeometry else {
+                    self.fail("Dragging changed the viewport or lost live page state")
+                }
+                print("PASS: dragging moves only the window origin and preserves the live WebKit viewport")
+                self.testBusyHide()
             }
         }
     }
