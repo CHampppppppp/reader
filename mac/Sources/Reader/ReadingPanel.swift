@@ -29,10 +29,31 @@ final class ReaderCloseButton: NSButton {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
+final class ReaderDragHandle: NSView {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .openHand)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let window, window.attachedSheet == nil, NSApp.modalWindow == nil else { return }
+        window.performDrag(with: event)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor(white: 0.1, alpha: 0.02).setFill()
+        NSBezierPath(rect: bounds).fill()
+        let marker = NSBezierPath(roundedRect: NSRect(x: bounds.midX - 16, y: bounds.midY - 2, width: 32, height: 4),
+                                  xRadius: 2, yRadius: 2)
+        NSColor(white: 0.5, alpha: 0.85).setFill()
+        marker.fill()
+    }
+}
+
 final class ReadingPanel: NSPanel {
     var onHide: (() -> Void)?
     var onReturnToBooks: (() -> Void)?
-    var wheelPagingEnabled = false { didSet { resetWheelPaging() } }
     var isReadingPage: (() -> Bool)?
     weak var wheelContentView: NSView?
     private var wheelState = WheelPagingState()
@@ -40,14 +61,17 @@ final class ReadingPanel: NSPanel {
     override var canBecomeMain: Bool { true }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if handleReadingAction(event) { return true }
+        if handleReadingKey(event) { return true }
         return super.performKeyEquivalent(with: event)
     }
 
-    private func handleReadingAction(_ event: NSEvent) -> Bool {
-        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
-        guard event.type == .keyDown, modifiers.isEmpty, NSApp.isActive, isKeyWindow,
+    private func handleReadingKey(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, NSApp.isActive, isKeyWindow,
               attachedSheet == nil, NSApp.modalWindow == nil else { return false }
+        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        // Match the app's Option shortcuts before WebKit interprets the input as text.
+        if modifiers == .option { return NSApp.mainMenu?.performKeyEquivalent(with: event) == true }
+        guard modifiers.isEmpty else { return false }
         let action: (() -> Void)?
         switch event.keyCode {
         case 126: action = onHide
@@ -60,14 +84,17 @@ final class ReadingPanel: NSPanel {
     }
 
     override func sendEvent(_ event: NSEvent) {
+        if ignoresMouseEvents && event.type == .scrollWheel { return }
         if handleWheel(event) { return }
-        // Plain arrows follow the ordinary key-event path, before WebKit consumes them.
-        if handleReadingAction(event) { return }
-        if event.type == .leftMouseDown, event.modifierFlags.contains(.option), attachedSheet == nil {
-            performDrag(with: event)
-            return
-        }
+        // Some non-Command keys take the ordinary key-event path.
+        if handleReadingKey(event) { return }
         super.sendEvent(event)
+    }
+
+    func setMousePassthrough(_ enabled: Bool) {
+        // Explicitly set false in interactive mode so the clear window takes mouse events.
+        ignoresMouseEvents = enabled
+        resetWheelPaging()
     }
 
     func resetWheelPaging() { wheelState.reset() }
@@ -79,7 +106,7 @@ final class ReadingPanel: NSPanel {
 
     private func handleWheel(_ event: NSEvent) -> Bool {
         guard event.type == .scrollWheel else { return false }
-        guard wheelPagingEnabled, isReadingPage?() == true, let view = wheelContentView,
+        guard isReadingPage?() == true, let view = wheelContentView,
               let hit = contentView?.hitTest(event.locationInWindow), hit === view || hit.isDescendant(of: view) else {
             resetWheelPaging()
             return false
@@ -94,7 +121,7 @@ final class ReadingPanel: NSPanel {
             momentum: !event.momentumPhase.isEmpty, time: event.timestamp, eligible: eligible) {
             sendPageKey(next: direction > 0, timestamp: event.timestamp)
         }
-        // In wheel mode even unfocused wheel events over the reader must not scroll/turn it.
+        // Unfocused wheel events over the reader must not scroll/turn it.
         return true
     }
 

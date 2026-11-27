@@ -3,8 +3,10 @@ import Carbon
 
 final class KeyProbe: NSView {
     var received: [UInt16] = []
+    var shortcutCount = 0
     override var acceptsFirstResponder: Bool { true }
     override func keyDown(with event: NSEvent) { received.append(event.keyCode) }
+    @objc func runShortcut(_ sender: Any?) { shortcutCount += 1 }
 }
 
 @main
@@ -35,6 +37,10 @@ struct ReadingKeyTests {
         let panel = ReadingPanel(contentRect: NSRect(x: -10000, y: -10000, width: 200, height: 200),
                                  styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
+        panel.setMousePassthrough(true)
+        check(panel.ignoresMouseEvents, "Passthrough uses the native mouse-event flag")
+        panel.setMousePassthrough(false)
+        check(!panel.ignoresMouseEvents, "Disabling passthrough restores native mouse input")
         let probe = KeyProbe(frame: panel.contentView!.bounds)
         panel.contentView = probe
         panel.orderFrontRegardless()
@@ -49,16 +55,33 @@ struct ReadingKeyTests {
         panel.onHide = { hides += 1 }
         var returns = 0
         panel.onReturnToBooks = { returns += 1 }
-        func event(_ code: Int, _ modifiers: NSEvent.ModifierFlags = [], repeatKey: Bool = false) -> NSEvent {
+        let mainMenu = NSMenu()
+        let readerItem = NSMenuItem()
+        let readerMenu = NSMenu()
+        let shortcut = readerMenu.addItem(withTitle: "Test Hide", action: #selector(KeyProbe.runShortcut(_:)), keyEquivalent: "w")
+        shortcut.target = probe
+        shortcut.keyEquivalentModifierMask = .option
+        readerItem.submenu = readerMenu
+        mainMenu.addItem(readerItem)
+        app.mainMenu = mainMenu
+        func event(_ code: Int, _ modifiers: NSEvent.ModifierFlags = [], repeatKey: Bool = false,
+                   characters: String = "", unmodified: String = "") -> NSEvent {
             NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
                 timestamp: 0, windowNumber: panel.windowNumber, context: nil,
-                characters: "", charactersIgnoringModifiers: "", isARepeat: repeatKey, keyCode: UInt16(code))!
+                characters: characters, charactersIgnoringModifiers: unmodified, isARepeat: repeatKey, keyCode: UInt16(code))!
         }
+        let optionW = event(kVK_ANSI_W, .option, characters: "∑", unmodified: "w")
+        panel.sendEvent(optionW)
+        check(probe.shortcutCount == 1 && probe.received.isEmpty, "Option key equivalent runs before the page receives its text")
+        check(panel.performKeyEquivalent(with: optionW) && probe.shortcutCount == 2, "Option key equivalent runs on the shortcut path")
+        panel.sendEvent(event(kVK_ANSI_B, .option, characters: "∫", unmodified: "b"))
+        check(probe.received == [UInt16(kVK_ANSI_B)], "Unbound Option input reaches the page")
+        probe.received.removeAll()
         panel.sendEvent(event(kVK_UpArrow, [.function, .numericPad]))
         check(hides == 1 && probe.received.isEmpty, "Focused Up hides before reaching webpage")
         panel.sendEvent(event(kVK_UpArrow, repeatKey: true))
         check(hides == 1 && probe.received.isEmpty, "Held Up is consumed without repeating")
-        check(!panel.performKeyEquivalent(with: event(kVK_UpArrow, .command)), "Command Up remains global")
+        check(!panel.performKeyEquivalent(with: event(kVK_UpArrow, .option)), "Option Up remains global")
         panel.sendEvent(event(kVK_DownArrow, [.function, .numericPad]))
         check(returns == 1 && probe.received.isEmpty, "Down returns before the page receives it")
         panel.sendEvent(event(kVK_DownArrow, repeatKey: true))

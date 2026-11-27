@@ -30,7 +30,11 @@ final class AppearanceDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
         // Local fixture with the official reader's classes, no account or network resources.
         webView.loadHTMLString("""
         <html><head><style>body{margin:0;background:white} .readerChapterContent{position:relative;height:200px;display:flow-root}
-        .renderTargetContent p{line-height:40px;margin-bottom:20px} #outside{color:rgb(20,40,60);position:absolute;top:180px} #purchase{position:absolute;top:205px} #goldCanvas{position:absolute;top:70px;left:10px}</style></head>
+        .renderTargetContent p{line-height:40px;margin-bottom:20px} #outside{color:rgb(20,40,60);position:absolute;top:180px} #purchase{position:absolute;top:205px} #goldCanvas{position:absolute;top:70px;left:10px}
+        .reviews_panel{position:absolute;color:#dadce0;background:#262628}
+        .reviews_panel p{color:#fff}
+        .wr_whiteTheme .reviews_panel{color:#353c46;background:#f4f5f7}
+        .wr_whiteTheme .reviews_panel p{color:#0d141e}</style></head>
         <body><div class="wr_horizontalReader"><div class="readerChapterContent">
         <div class="renderTargetContent"><p id="text" style="color:black;font-size:20px">Golden reading text</p><p>Second paragraph</p></div>
         <div class="wr_canvasContainer"><canvas id="goldCanvas" width="80" height="40"></canvas></div>
@@ -40,9 +44,14 @@ final class AppearanceDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
         <div style="position:absolute;left:180px;top:80px;width:10px;height:10px;background:red"></div>
         <div id="reference" style="position:absolute;left:100px;top:80px;width:10px;height:10px;background:#D4AF37"></div>
         <button class="renderTarget_pager_button">上一页</button><button class="renderTarget_pager_button renderTarget_pager_button_right">下一页</button>
-        </div><div class="readerTopBar">Reader header</div></div><div id="outside">Unchanged surrounding UI</div>
+        <div class="renderTargetContainer"></div></div><div class="readerTopBar">Reader header</div></div><div id="outside">Unchanged surrounding UI</div>
         <button class="readerFooter_button" title="下一页">下一页</button>
         <button id="purchase" class="readerFooter_button blue">购买</button>
+        <template id="rangeReviewFixture">
+          <div class="reader_float_review_with_range_panel_wrapper">
+            <div class="reviews_panel"><h2>热门想法</h2><div class="review_section_toolbar_item_text">写想法</div><p><span>夹具评论</span></p></div>
+          </div>
+        </template>
         <script>
         // The reader measures text while loading and reuses those coordinates when turning pages.
         window.firstLayout = {height: getComputedStyle(document.querySelector('#text')).lineHeight,
@@ -54,6 +63,27 @@ final class AppearanceDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
           glyph.globalAlpha=0.25;glyph.fillRect(100,40,10,10);
         }
         const picture=document.querySelector('#illustration').getContext('2d');picture.fillStyle='red';picture.fillRect(0,0,20,20);
+        window.rangeReviewUsesTheme = () => {
+          // WeRead mounts the popup alongside the rendered text, inside the chapter.
+          const popup = document.querySelector('#rangeReviewFixture').content.firstElementChild.cloneNode(true);
+          document.querySelector('.readerChapterContent .renderTargetContainer').append(popup);
+          const panel = popup.querySelector('.reviews_panel');
+          const usesTheme = [false, true].every(light => {
+            document.body.classList.toggle('wr_whiteTheme', light);
+            return getComputedStyle(panel).backgroundColor === (light ? 'rgb(244, 245, 247)' : 'rgb(38, 38, 40)') &&
+              [...panel.querySelectorAll('h2, .review_section_toolbar_item_text, span')].every(element => {
+                const style = getComputedStyle(element);
+                const fill = style.webkitTextFillColor.toLowerCase();
+                const foreground = element.matches('span')
+                  ? (light ? 'rgb(13, 20, 30)' : 'rgb(255, 255, 255)')
+                  : (light ? 'rgb(53, 60, 70)' : 'rgb(218, 220, 224)');
+                return style.color === foreground && (fill === 'currentcolor' || fill === foreground);
+              });
+          });
+          document.body.classList.remove('wr_whiteTheme');
+          popup.remove();
+          return usesTheme;
+        };
         window.turns=0;document.addEventListener('keydown',e=>{if(e.key==='ArrowRight')window.turns++});</script></body></html>
         """, baseURL: URL(string: "https://weread.qq.com/web/reader/local-fixture"))
         DispatchQueue.main.asyncAfter(deadline: .now() + 40) { self.fail("Appearance fixture timed out") }
@@ -85,12 +115,13 @@ final class AppearanceDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
             zoom:innerWidth===400,
             crisp:getComputedStyle(document.querySelector('#text')).textShadow==='none',
             transparent:[document.body,document.querySelector('.readerChapterContent'),document.querySelector('.readerTopBar')].every(e=>getComputedStyle(e).backgroundColor.endsWith(', 0)')),
+            rangeReview:window.rangeReviewUsesTheme(),
             x:r.left+15, y:r.top+15, refX:ref.left+5, refY:ref.top+5, picX:picture.left+5, picY:picture.top+5,
             glyphX:glyph.left, glyphY:glyph.top, originalX:original.left, originalY:original.top};
         })()
         """) { result, error in
             guard error == nil, let result = result as? [String: Any] else { self.fail("Cannot inspect fixture") }
-            for key in ["gold", "hidden", "outside", "purchase", "unique", "keys", "stableLayout", "density", "zoom", "crisp", "transparent"] {
+            for key in ["gold", "hidden", "outside", "purchase", "unique", "keys", "stableLayout", "density", "zoom", "crisp", "transparent", "rangeReview"] {
                 guard result[key] as? Bool == true else { self.fail("Appearance rule failed: \(key)") }
             }
             guard let x = result["x"] as? Double, let y = result["y"] as? Double,

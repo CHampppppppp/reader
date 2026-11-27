@@ -2,9 +2,12 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Input;
 using Microsoft.Web.WebView2.Core;
@@ -34,13 +37,6 @@ internal static class PrototypeChecks
         Check(wheel.Consume(-120, 1.2, true) is null, "wheel throttle");
         Check(wheel.Consume(120, 2, true) == -1, "wheel previous");
         Check(wheel.Consume(-120, 3, false) is null, "unfocused wheel ignored");
-        string path = Path.Combine(Path.GetTempPath(), "qingdu-paging-" + Guid.NewGuid().ToString("N"), "mode.txt");
-        var paging = new PagingPreferences(path);
-        Check(!paging.Wheel, "default keyboard paging");
-        paging.Save(true);
-        Check(new PagingPreferences(path).Wheel, "wheel preference persists");
-        paging.Save(false);
-        Check(!new PagingPreferences(path).Wheel, "keyboard preference persists");
         IntPtr handle = new WindowInteropHelper(window).Handle;
         Check(handle != IntPtr.Zero && !window.IsVisible && !IsWindowVisible(handle) && !window.IsActive,
             "hidden startup before explicit restore");
@@ -50,9 +46,19 @@ internal static class PrototypeChecks
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool IsWindowVisible(IntPtr handle);
 
+    [DllImport("user32.dll")]
+    private static extern nint WindowFromPoint(System.Drawing.Point point);
+
+    [DllImport("user32.dll")]
+    private static extern nint GetAncestor(nint window, uint flags);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowPos(nint window, nint insertAfter, int x, int y, int width, int height, uint flags);
+
     internal static async Task RunAsync(ReadingWindow window, WebView2CompositionControl browser, string script)
     {
-        VerifyColorPreferences();
+        VerifyPreferences();
         var loaded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var core = browser.CoreWebView2;
         core.NavigationCompleted += (_, e) => loaded.TrySetResult(e.IsSuccess);
@@ -78,8 +84,15 @@ internal static class PrototypeChecks
             })()
             """);
         Check(result == "true", "DOM appearance and first measurement");
-        // Allow a composition frame before capturing. This is a one-shot test delay, not app polling.
-        await Task.Delay(250);
+        await VerifyDefaultWheelAsync(window, browser);
+        var closeButton = ((Grid)window.Content).Children.OfType<Button>().Single();
+        Check(closeButton.IsVisible, "mouse hide button is visible by default");
+        closeButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(!window.IsVisible, "mouse hide button hides the window");
+        window.Restore();
+        Check(await core.ExecuteScriptAsync("rangeReviewUsesTheme()") == "true",
+            "range review popup uses its dark and light theme colors");
+        await VerifyMousePassthroughAsync(window, closeButton);
         using var pixels = new MemoryStream();
         await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, pixels);
         pixels.Position = 0;
@@ -116,6 +129,8 @@ internal static class PrototypeChecks
                 })()
                 """.Replace("COLOR", color.Hex));
             Check(colorResult == "true", "changed DOM color and stable layout: " + color.Label);
+            Check(await core.ExecuteScriptAsync("rangeReviewUsesTheme()") == "true",
+                "range review popup retains theme colors after changing the reading color");
             await Task.Delay(100);
             using var changedPixels = new MemoryStream();
             await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, changedPixels);
@@ -166,6 +181,89 @@ internal static class PrototypeChecks
         Console.WriteLine("PASS: offline prototype checks; desktop composition and input still require manual verification.");
     }
 
+    private static async Task VerifyMousePassthroughAsync(ReadingWindow reader, Button closeButton)
+    {
+        // Use an isolated target behind the reader. No global mouse input is sent.
+        var target = new Window
+        {
+            Left = reader.Left,
+            Top = reader.Top,
+            Width = reader.ActualWidth,
+            Height = reader.ActualHeight,
+            WindowStyle = WindowStyle.None,
+            Topmost = true,
+            ShowActivated = false,
+            ShowInTaskbar = false
+        };
+        target.Show();
+        try
+        {
+            var buttonPoint = closeButton.PointToScreen(new System.Windows.Point(closeButton.ActualWidth / 2, closeButton.ActualHeight / 2));
+            var clearPoint = reader.PointToScreen(new System.Windows.Point(reader.ActualWidth * 0.75, reader.ActualHeight * 0.75));
+            nint readerHandle = new WindowInteropHelper(reader).Handle;
+            nint targetHandle = new WindowInteropHelper(target).Handle;
+            const uint noSizeMoveOrActivate = 0x0001 | 0x0002 | 0x0010;
+            Check(SetWindowPos(targetHandle, readerHandle, 0, 0, 0, 0, noSizeMoveOrActivate),
+                "place the test target directly behind the reader");
+            nint Hit(System.Windows.Point point) => GetAncestor(
+                WindowFromPoint(new System.Drawing.Point((int)point.X, (int)point.Y)), 2); // GA_ROOT
+
+            // Wait one frame for the WebView2-composed layered window to reach the desktop.
+            await Task.Delay(250);
+            Check(Hit(buttonPoint) == readerHandle && Hit(clearPoint) == readerHandle,
+                "desktop hit-testing selects the reader over both controls and transparent areas");
+            Check(reader.SetMousePassthrough(true), "enable native mouse passthrough");
+            await Task.Delay(100);
+            Check(Hit(buttonPoint) == targetHandle && Hit(clearPoint) == targetHandle && reader.IsVisible,
+                "desktop hit-testing selects the window behind the visible reader");
+            reader.ToggleVisibility();
+            reader.Restore();
+            await Task.Delay(100);
+            Check(reader.IsVisible && Hit(buttonPoint) == targetHandle,
+                "mouse passthrough survives hiding and restoring the reader");
+            Check(reader.SetMousePassthrough(false), "disable native mouse passthrough");
+            await Task.Delay(100);
+            Check(Hit(buttonPoint) == readerHandle && Hit(clearPoint) == readerHandle,
+                "desktop hit-testing returns to the reader after disabling passthrough");
+        }
+        finally { target.Close(); }
+    }
+
+    private static async Task VerifyDefaultWheelAsync(ReadingWindow window, WebView2CompositionControl browser)
+    {
+        var core = browser.CoreWebView2;
+        var wheelTurn = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
+        {
+            if (e.Source == ReadingWindow.FixtureUrl && e.TryGetWebMessageAsString() == "wheelTurn")
+                wheelTurn.TrySetResult(true);
+        }
+
+        core.WebMessageReceived += OnMessage;
+        try
+        {
+            await core.ExecuteScriptAsync("""
+                document.addEventListener('keyup', event => {
+                  if (event.key === 'ArrowRight') window.chrome.webview.postMessage('wheelTurn');
+                }, {once: true})
+                """);
+            if (!window.IsActive || Keyboard.Modifiers != ModifierKeys.None)
+            {
+                Console.WriteLine("SKIP: default wheel routing requires focus and no keyboard modifiers");
+                return;
+            }
+            var wheel = new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, -120)
+            {
+                RoutedEvent = UIElement.PreviewMouseWheelEvent
+            };
+            browser.RaiseEvent(wheel);
+            Check(wheel.Handled && await wheelTurn.Task.WaitAsync(TimeSpan.FromSeconds(3)) &&
+                await core.ExecuteScriptAsync("window.turns === 2") == "true",
+                "default routed wheel sends a page key to the fixture");
+        }
+        finally { core.WebMessageReceived -= OnMessage; }
+    }
+
     private static void VerifyGlyphAlpha(Bitmap bitmap, double scale, double[] positions)
     {
         int glyphX = (int)Math.Round(positions[0] * scale), glyphY = (int)Math.Round(positions[1] * scale);
@@ -190,19 +288,26 @@ internal static class PrototypeChecks
         Check(inkPixels > 100 && edgePixels > 20, "canvas glyph and antialias alpha unchanged");
     }
 
-    private static void VerifyColorPreferences()
+    private static void VerifyPreferences()
     {
-        string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "Qingdu", "PrototypeSettings", Guid.NewGuid().ToString("N"), "text-color.txt");
-        var preferences = new ColorPreferences(path);
+        string directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Qingdu", "PrototypeSettings", Guid.NewGuid().ToString("N"));
+        var preferences = new ReaderPreferences(directory);
         Check(preferences.TextColor == ReadingColor.Choices[0], "default color is gold");
+        Check(!preferences.MousePassthrough, "mouse passthrough defaults off");
         foreach (var color in ReadingColor.Choices)
         {
-            preferences.Save(color);
-            Check(new ColorPreferences(path).TextColor == color, "saved color survives restart");
+            preferences.SaveTextColor(color);
+            Check(new ReaderPreferences(directory).TextColor == color, "saved color survives restart");
         }
-        File.WriteAllText(path, "invalid");
-        Check(new ColorPreferences(path).TextColor == ReadingColor.Choices[0], "invalid saved color falls back to gold");
+        File.WriteAllText(Path.Combine(directory, "text-color.txt"), "invalid");
+        Check(new ReaderPreferences(directory).TextColor == ReadingColor.Choices[0], "invalid saved color falls back to gold");
+        preferences.SaveMousePassthrough(true);
+        Check(new ReaderPreferences(directory).MousePassthrough, "enabled mouse passthrough survives restart");
+        preferences.SaveMousePassthrough(false);
+        Check(!new ReaderPreferences(directory).MousePassthrough, "disabled mouse passthrough survives restart");
+        File.WriteAllText(Path.Combine(directory, "mouse-passthrough.txt"), "invalid");
+        Check(!new ReaderPreferences(directory).MousePassthrough, "invalid mouse passthrough defaults off");
     }
 
     private static void Check(bool passed, string name)

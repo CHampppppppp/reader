@@ -9,9 +9,9 @@ struct Shortcut: Equatable {
     static let choices = [
         Shortcut(keyCode: UInt32(kVK_Space), modifiers: UInt32(optionKey), label: "⌥ Space"),
         Shortcut(keyCode: UInt32(kVK_Space), modifiers: UInt32(controlKey | optionKey), label: "⌃⌥ Space"),
-        Shortcut(keyCode: UInt32(kVK_ANSI_R), modifiers: UInt32(cmdKey | shiftKey), label: "⇧⌘ R"),
-        Shortcut(keyCode: UInt32(kVK_ANSI_0), modifiers: UInt32(cmdKey), label: "⌘0"),
-        Shortcut(keyCode: UInt32(kVK_UpArrow), modifiers: UInt32(cmdKey), label: "⌘↑")
+        Shortcut(keyCode: UInt32(kVK_ANSI_R), modifiers: UInt32(optionKey | shiftKey), label: "⇧⌥ R"),
+        Shortcut(keyCode: UInt32(kVK_ANSI_0), modifiers: UInt32(optionKey), label: "⌥0"),
+        Shortcut(keyCode: UInt32(kVK_UpArrow), modifiers: UInt32(optionKey), label: "⌥↑")
     ]
     static let defaultIndex = 4
 }
@@ -56,11 +56,6 @@ enum ReadingColor: String, CaseIterable {
     }
 }
 
-enum PageTurnMode: String, CaseIterable {
-    case keyboard, wheel
-    var label: String { self == .keyboard ? "方向键翻页" : "鼠标滚轮翻页" }
-}
-
 final class Preferences {
     private let store: UserDefaults
     init(store: UserDefaults = .standard) {
@@ -75,13 +70,13 @@ final class Preferences {
         get { ReadingColor(rawValue: store.string(forKey: "textColor") ?? "") ?? .gold }
         set { store.set(newValue.rawValue, forKey: "textColor") }
     }
-    var pageTurnMode: PageTurnMode {
-        get { PageTurnMode(rawValue: store.string(forKey: "pageTurnMode") ?? "") ?? .keyboard }
-        set { store.set(newValue.rawValue, forKey: "pageTurnMode") }
-    }
     var transparent: Bool {
         get { store.object(forKey: "transparent") as? Bool ?? true }
         set { store.set(newValue, forKey: "transparent") }
+    }
+    var mousePassthrough: Bool {
+        get { store.object(forKey: "mousePassthrough") as? Bool ?? false }
+        set { store.set(newValue, forKey: "mousePassthrough") }
     }
     var backgroundOpacity: Double {
         get { ReaderPolicy.bounded(store.object(forKey: "backgroundOpacity") as? Double ?? 0, fallback: 0, range: 0...1) }
@@ -92,8 +87,7 @@ final class Preferences {
         set { store.set(ReaderPolicy.bounded(newValue, fallback: 1, range: 0.25...1), forKey: "windowOpacity") }
     }
     var shortcutIndex: Int {
-        // A new preference version applies the requested Command + Up Arrow to existing installs once.
-        // Subsequent choices persist without resetting on every launch.
+        // Stable choice indices carry saved shortcuts over to their new Option bindings.
         get {
             let n = store.object(forKey: "shortcutIndex.v4") as? Int ?? Shortcut.defaultIndex
             return Shortcut.choices.indices.contains(n) ? n : Shortcut.defaultIndex

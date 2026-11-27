@@ -1,30 +1,6 @@
 using System;
-using System.IO;
 
 namespace Qingdu.Windows;
-
-internal sealed class PagingPreferences
-{
-    private readonly string path;
-    internal bool Wheel { get; private set; }
-    internal bool LoadFailed { get; }
-    internal PagingPreferences(string path)
-    {
-        this.path = path;
-        try { Wheel = File.ReadAllText(path).Trim() == "wheel"; }
-        catch (FileNotFoundException) { }
-        catch (DirectoryNotFoundException) { }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { LoadFailed = true; }
-    }
-    internal void Save(bool wheel)
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        string pending = path + "." + Guid.NewGuid().ToString("N") + ".pending";
-        File.WriteAllText(pending, wheel ? "wheel" : "keyboard");
-        File.Move(pending, path, overwrite: true);
-        Wheel = wheel;
-    }
-}
 
 internal sealed class WheelPagingState
 {

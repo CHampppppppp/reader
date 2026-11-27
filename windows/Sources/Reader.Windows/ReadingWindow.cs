@@ -19,6 +19,8 @@ namespace Qingdu.Windows;
 internal sealed class ReadingWindow : Window
 {
     internal const string FixtureUrl = "https://weread.qq.com/web/reader/qingdu-local-fixture";
+    // A layered window needs a nonzero alpha to receive clicks on transparent areas.
+    private static readonly Brush InteractiveBackground = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0));
     private readonly bool website;
     private readonly bool selfTest;
     private readonly WebView2CompositionControl browser = new();
@@ -26,16 +28,13 @@ internal sealed class ReadingWindow : Window
     private readonly Forms.NotifyIcon tray;
     private readonly Forms.ToolStripItem? homeMenuItem;
     private readonly Forms.ToolStripMenuItem colorMenu;
-    private readonly ColorPreferences colorPreferences;
-    private readonly PagingPreferences pagingPreferences;
-    private readonly Forms.ToolStripMenuItem pagingMenu = new("翻页方式");
-    private readonly Button mouseCloseButton = new();
+    private readonly ReaderPreferences preferences;
+    private readonly Forms.ToolStripMenuItem mousePassthroughMenu = new("鼠标穿透");
     private readonly WheelPagingState wheelState = new();
     private bool pageTurnPending;
     private string? appearanceTemplate;
     private string? appearanceScriptId;
     private GlobalHotKey? hotKey;
-    private Point? dragStart;
     private bool exiting;
     private bool closed;
     private bool initializationStarted;
@@ -46,8 +45,7 @@ internal sealed class ReadingWindow : Window
         this.selfTest = selfTest;
         string settingsDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Qingdu");
         if (selfTest) settingsDirectory = Path.Combine(settingsDirectory, "PrototypeSettings", Guid.NewGuid().ToString("N"));
-        colorPreferences = new ColorPreferences(Path.Combine(settingsDirectory, "text-color.txt"));
-        pagingPreferences = new PagingPreferences(Path.Combine(settingsDirectory, "page-turn-mode.txt"));
+        preferences = new ReaderPreferences(settingsDirectory);
         appIcon = new System.Drawing.Icon(Path.Combine(AppContext.BaseDirectory, "Resources", "AppIcon.ico"));
         Title = "轻读 Windows 原型";
         Width = 760;
@@ -56,7 +54,7 @@ internal sealed class ReadingWindow : Window
         MinHeight = 320;
         WindowStyle = WindowStyle.None;
         AllowsTransparency = true;
-        Background = Brushes.Transparent;
+        Background = InteractiveBackground;
         ShowInTaskbar = false;
         Topmost = true;
         ResizeMode = ResizeMode.CanResizeWithGrip;
@@ -64,6 +62,35 @@ internal sealed class ReadingWindow : Window
         browser.DefaultBackgroundColor = System.Drawing.Color.Transparent;
         var surface = new Grid();
         surface.Children.Add(browser);
+        var dragHandle = new Border
+        {
+            Width = 64,
+            Height = 20,
+            Margin = new Thickness(0, 4, 0, 0),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Top,
+            // A fully transparent pixel can pass clicks through a layered window.
+            Background = new SolidColorBrush(Color.FromArgb(5, 26, 26, 26)),
+            Cursor = Cursors.SizeAll,
+            ToolTip = "拖动窗口",
+            Child = new Border
+            {
+                Width = 32,
+                Height = 4,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Background = new SolidColorBrush(Color.FromArgb(217, 128, 128, 128)),
+                CornerRadius = new CornerRadius(2)
+            }
+        };
+        dragHandle.MouseLeftButtonDown += (_, e) =>
+        {
+            if (e.LeftButton != MouseButtonState.Pressed) return;
+            e.Handled = true;
+            DragMove();
+        };
+        surface.Children.Add(dragHandle);
+        var mouseCloseButton = new Button();
         mouseCloseButton.Content = "×";
         mouseCloseButton.Width = mouseCloseButton.Height = 32;
         mouseCloseButton.FontSize = 20;
@@ -84,8 +111,11 @@ internal sealed class ReadingWindow : Window
             homeMenuItem = menu.Items.Add("返回选书页（↓）", null, (_, _) => ReturnToBooks());
             homeMenuItem.Enabled = false;
         }
+        mousePassthroughMenu.ToolTipText = "开启后可点击书页后面的窗口，再次选择可恢复鼠标交互。";
+        mousePassthroughMenu.Click += (_, _) => ToggleMousePassthrough();
+        menu.Items.Add(mousePassthroughMenu);
         menu.Items.Add("切换深色底 / 透明底", null, (_, _) =>
-            Background = Background == Brushes.Transparent ? new SolidColorBrush(Color.FromRgb(28, 28, 30)) : Brushes.Transparent);
+            Background = UsesClearBackground ? new SolidColorBrush(Color.FromRgb(28, 28, 30)) : ClearBackground);
         colorMenu = new Forms.ToolStripMenuItem("字体颜色");
         foreach (var color in ReadingColor.Choices)
         {
@@ -95,14 +125,6 @@ internal sealed class ReadingWindow : Window
         }
         RefreshColorMenu();
         menu.Items.Add(colorMenu);
-        foreach (bool wheel in new[] { false, true })
-        {
-            var item = new Forms.ToolStripMenuItem(wheel ? "鼠标滚轮翻页" : "方向键翻页") { Tag = wheel };
-            item.Click += (_, _) => ChangePageTurnMode(wheel);
-            pagingMenu.DropDownItems.Add(item);
-        }
-        menu.Items.Add(pagingMenu);
-        ApplyPageTurnMode();
         menu.Items.Add("退出轻读", null, (_, _) => Exit(0));
         tray = new Forms.NotifyIcon
         {
@@ -112,12 +134,13 @@ internal sealed class ReadingWindow : Window
             Visible = !selfTest
         };
         tray.DoubleClick += (_, _) => Restore();
-        if (colorPreferences.LoadFailed && !selfTest)
+        if (preferences.ColorLoadFailed && !selfTest)
             tray.ShowBalloonTip(5000, Title, "字体颜色设置读取失败，暂用金色。", Forms.ToolTipIcon.Warning);
-        if (pagingPreferences.LoadFailed && !selfTest)
-            tray.ShowBalloonTip(5000, Title, "翻页方式读取失败，暂用方向键。", Forms.ToolTipIcon.Warning);
         SourceInitialized += (_, _) =>
         {
+            if (preferences.MousePassthroughLoadFailed)
+                tray.ShowBalloonTip(5000, Title, "鼠标穿透设置读取失败，当前已关闭穿透。", Forms.ToolTipIcon.Warning);
+            if (preferences.MousePassthrough) SetMousePassthrough(true);
             if (selfTest) return; // Automated runs must not steal a user's shortcut.
             IntPtr handle = new WindowInteropHelper(this).Handle;
             // Ctrl + Up Arrow, with native repeat suppression.
@@ -144,26 +167,6 @@ internal sealed class ReadingWindow : Window
                 Dispatcher.BeginInvoke(new Action(() => { if (!closed && IsActive) ReturnToBooks(); }));
             }
         };
-        PreviewMouseLeftButtonDown += (_, e) =>
-        {
-            dragStart = (Keyboard.Modifiers & ModifierKeys.Alt) != 0 ? e.GetPosition(this) : null;
-        };
-        PreviewMouseMove += (_, e) =>
-        {
-            if (dragStart is not Point start) return;
-            if (e.LeftButton != MouseButtonState.Pressed || (Keyboard.Modifiers & ModifierKeys.Alt) == 0)
-            {
-                dragStart = null;
-                return;
-            }
-            Point current = e.GetPosition(this);
-            if (Math.Abs(current.X - start.X) < SystemParameters.MinimumHorizontalDragDistance &&
-                Math.Abs(current.Y - start.Y) < SystemParameters.MinimumVerticalDragDistance) return;
-            dragStart = null;
-            e.Handled = true;
-            DragMove();
-        };
-        PreviewMouseLeftButtonUp += (_, _) => dragStart = null;
         Loaded += async (_, _) =>
         {
             if (initializationStarted) return;
@@ -205,6 +208,10 @@ internal sealed class ReadingWindow : Window
             core.NewWindowRequested += (_, e) => e.Handled = true;
             core.PermissionRequested += (_, e) => e.State = CoreWebView2PermissionState.Deny;
             core.DownloadStarting += (_, e) => e.Cancel = true;
+            core.SourceChanged += (_, _) =>
+            {
+                if (!IsReaderPage) wheelState.Reset();
+            };
             core.NavigationStarting += (_, e) =>
             {
                 wheelState.Reset();
@@ -216,7 +223,7 @@ internal sealed class ReadingWindow : Window
             colorMenu.Enabled = false;
             appearanceTemplate = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Resources", "appearance.js"));
             if (closed) return;
-            string script = BuildAppearanceScript(colorPreferences.TextColor);
+            string script = BuildAppearanceScript(preferences.TextColor);
             appearanceScriptId = await core.AddScriptToExecuteOnDocumentCreatedAsync(script);
             if (closed) return;
             colorMenu.Enabled = true;
@@ -274,11 +281,11 @@ internal sealed class ReadingWindow : Window
         bool saved = false;
         try
         {
-            colorPreferences.Save(color);
+            preferences.SaveTextColor(color);
             saved = true;
             RefreshColorMenu();
             if (appearanceTemplate is null || browser.CoreWebView2 is not { } core) return;
-            string script = BuildAppearanceScript(colorPreferences.TextColor);
+            string script = BuildAppearanceScript(preferences.TextColor);
             string replacement = await core.AddScriptToExecuteOnDocumentCreatedAsync(script);
             if (closed) return;
             if (appearanceScriptId is not null) core.RemoveScriptToExecuteOnDocumentCreated(appearanceScriptId);
@@ -304,25 +311,35 @@ internal sealed class ReadingWindow : Window
     private void RefreshColorMenu()
     {
         foreach (Forms.ToolStripMenuItem item in colorMenu.DropDownItems)
-            item.Checked = item.Tag is ReadingColor color && color == colorPreferences.TextColor;
+            item.Checked = item.Tag is ReadingColor color && color == preferences.TextColor;
     }
 
-    internal void ChangePageTurnMode(bool wheel)
+    private bool UsesClearBackground => Background == InteractiveBackground || Background == Brushes.Transparent;
+    private Brush ClearBackground => mousePassthroughMenu.Checked ? Brushes.Transparent : InteractiveBackground;
+
+    internal bool SetMousePassthrough(bool enabled)
     {
-        try { pagingPreferences.Save(wheel); ApplyPageTurnMode(); }
+        if (!WindowMousePassthrough.TrySet(new WindowInteropHelper(this).Handle, enabled))
+        {
+            if (!selfTest) tray.ShowBalloonTip(5000, Title, "无法切换鼠标穿透，当前设置仍然有效。", Forms.ToolTipIcon.Warning);
+            return false;
+        }
+
+        mousePassthroughMenu.Checked = enabled;
+        if (UsesClearBackground) Background = ClearBackground;
+        wheelState.Reset();
+        return true;
+    }
+
+    private void ToggleMousePassthrough()
+    {
+        bool enabled = !mousePassthroughMenu.Checked;
+        if (!SetMousePassthrough(enabled)) return;
+        try { preferences.SaveMousePassthrough(enabled); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            if (selfTest) throw;
-            tray.ShowBalloonTip(5000, Title, "翻页方式保存失败，请检查本地配置目录权限。", Forms.ToolTipIcon.Warning);
+            tray.ShowBalloonTip(5000, Title, "鼠标穿透已切换，但设置未能保存。", Forms.ToolTipIcon.Warning);
         }
-    }
-
-    private void ApplyPageTurnMode()
-    {
-        wheelState.Reset();
-        mouseCloseButton.Visibility = pagingPreferences.Wheel ? Visibility.Visible : Visibility.Collapsed;
-        foreach (Forms.ToolStripMenuItem item in pagingMenu.DropDownItems)
-            item.Checked = item.Tag is bool wheel && wheel == pagingPreferences.Wheel;
     }
 
     private bool IsReaderPage => browser.CoreWebView2 is { } core &&
@@ -332,7 +349,8 @@ internal sealed class ReadingWindow : Window
 
     private async void OnMouseWheel(object sender, MouseWheelEventArgs e)
     {
-        if (!pagingPreferences.Wheel || !IsReaderPage)
+        if (mousePassthroughMenu.Checked) { e.Handled = true; return; }
+        if (!IsReaderPage)
         { wheelState.Reset(); return; }
         if (Keyboard.Modifiers != ModifierKeys.None) { wheelState.ClearMotion(); return; }
         e.Handled = true;

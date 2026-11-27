@@ -7,19 +7,28 @@ body { margin: 0; background: white; }
 #canvas { position: absolute; left: 40px; top: 350px; }
 #reference { position: absolute; left: 180px; top: 365px; width: 12px; height: 12px; background: #D4AF37; }
 #outside { color: rgb(20,40,60); background: white; position: absolute; top: 430px; left: 40px; }
+.reviews_panel { position: absolute; color: #dadce0; background: #262628; }
+.reviews_panel p { color: #fff; }
+.wr_whiteTheme .reviews_panel { color: #353c46; background: #f4f5f7; }
+.wr_whiteTheme .reviews_panel p { color: #0d141e; }
 </style></head><body>
 <div class="wr_horizontalReader"><div class="readerTopBar">此导航应隐藏并保留空间</div>
 <div class="readerChapterContent"><div class="renderTargetContent">
 <p id="text">轻读 · Windows 透明窗口原型</p>
-<p>背景应透出桌面，正文保持金色。按住 Alt 拖动文字区域移动窗口。</p>
-<p>Ctrl + ↑ 隐藏或恢复；官网内 ←／→ 翻页，↓ 返回选书页；托盘菜单可切换深色背景、退出。</p>
+<p>背景应透出桌面，正文保持金色。直接拖动窗口顶部中央的短横线移动窗口。</p>
+<p>←／→ 和滚轮可翻页。点击 × 隐藏，按 Ctrl + ↑ 恢复。官网内按 ↓ 返回选书页。</p>
 </div><div class="wr_canvasContainer"><canvas id="canvas" width="120" height="50"></canvas></div>
 <div class="wr_canvasContainer"><canvas id="glyphCanvas" width="120" height="60" style="position:absolute;left:40px;top:500px"></canvas></div>
 <canvas id="glyphReference" width="120" height="60" style="position:absolute;left:200px;top:500px"></canvas>
 <div id="reference"></div><canvas id="illustration" width="20" height="20" style="position:absolute;left:220px;top:365px"></canvas>
 <div style="position:absolute;left:250px;top:365px;width:10px;height:10px;background:red"></div>
-<button class="renderTarget_pager_button">下一页</button></div></div>
+<button class="renderTarget_pager_button">下一页</button><div class="renderTargetContainer"></div></div></div>
 <div id="outside">普通界面保留自己的底色与文字</div>
+<template id="rangeReviewFixture">
+  <div class="reader_float_review_with_range_panel_wrapper">
+    <div class="reviews_panel"><h2>热门想法</h2><div class="review_section_toolbar_item_text">写想法</div><p><span>夹具评论</span></p></div>
+  </div>
+</template>
 <script>
 window.firstLayout = {
   color: getComputedStyle(document.querySelector('#text')).color,
@@ -43,6 +52,27 @@ const picture = document.querySelector('#illustration').getContext('2d');
 picture.fillStyle = 'red'; picture.fillRect(0, 0, 20, 20);
 window.turns = 0;
 document.addEventListener('keydown', e => { if (e.key === 'ArrowRight') window.turns++; });
+window.rangeReviewUsesTheme = () => {
+  // WeRead mounts the popup alongside the rendered text, inside the chapter.
+  const popup = document.querySelector('#rangeReviewFixture').content.firstElementChild.cloneNode(true);
+  document.querySelector('.readerChapterContent .renderTargetContainer').append(popup);
+  const panel = popup.querySelector('.reviews_panel');
+  const usesTheme = [false, true].every(light => {
+    document.body.classList.toggle('wr_whiteTheme', light);
+    return getComputedStyle(panel).backgroundColor === (light ? 'rgb(244, 245, 247)' : 'rgb(38, 38, 40)') &&
+      [...panel.querySelectorAll('h2, .review_section_toolbar_item_text, span')].every(element => {
+        const style = getComputedStyle(element);
+        const fill = style.webkitTextFillColor.toLowerCase();
+        const foreground = element.matches('span')
+          ? (light ? 'rgb(13, 20, 30)' : 'rgb(255, 255, 255)')
+          : (light ? 'rgb(53, 60, 70)' : 'rgb(218, 220, 224)');
+        return style.color === foreground && (fill === 'currentcolor' || fill === foreground);
+      });
+  });
+  document.body.classList.remove('wr_whiteTheme');
+  popup.remove();
+  return usesTheme;
+};
 window.startBusy = () => {
   window.chrome.webview.postMessage('busy');
   const end = performance.now() + 2000;

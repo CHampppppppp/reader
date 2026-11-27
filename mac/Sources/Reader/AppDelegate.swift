@@ -5,7 +5,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private let preferences = Preferences()
     private let hotKey = GlobalHotKey()
     private var panel: ReadingPanel!
-    private var mouseCloseButton: ReaderCloseButton!
     private var webView: TransparentWebView!
     private var statusItem: NSStatusItem!
     private var addressObservation: NSKeyValueObservation?
@@ -63,6 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         panel.standardWindowButton(.zoomButton)?.isHidden = true
         panel.isOpaque = false
         panel.backgroundColor = .clear
+        panel.setMousePassthrough(preferences.mousePassthrough)
         panel.hasShadow = false
         panel.level = .floating
         panel.hidesOnDeactivate = false
@@ -93,7 +93,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         content.layer?.masksToBounds = true
         panel.contentView = content
         content.addSubview(webView)
-        mouseCloseButton = ReaderCloseButton(title: "×", target: self, action: #selector(hideWindow))
+        let dragHandle = ReaderDragHandle()
+        dragHandle.translatesAutoresizingMaskIntoConstraints = false
+        dragHandle.toolTip = "拖动窗口"
+        dragHandle.setAccessibilityLabel("拖动窗口")
+        content.addSubview(dragHandle)
+        let mouseCloseButton = ReaderCloseButton(title: "×", target: self, action: #selector(hideWindow))
         mouseCloseButton.bezelStyle = .circular
         mouseCloseButton.font = .systemFont(ofSize: 20, weight: .medium)
         mouseCloseButton.toolTip = "关闭阅读窗口（隐藏）"
@@ -105,8 +110,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             guard let url = self?.webView.url else { return false }
             return ReaderPolicy.isWeRead(url) && url.path.hasPrefix("/web/reader/")
         }
-        applyPageTurnMode()
         NSLayoutConstraint.activate([
+            dragHandle.topAnchor.constraint(equalTo: content.topAnchor, constant: 4),
+            dragHandle.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+            dragHandle.widthAnchor.constraint(equalToConstant: 64),
+            dragHandle.heightAnchor.constraint(equalToConstant: 20),
             mouseCloseButton.topAnchor.constraint(equalTo: content.topAnchor, constant: 8),
             mouseCloseButton.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -8),
             mouseCloseButton.widthAnchor.constraint(equalToConstant: 30),
@@ -210,6 +218,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         menu.addItem(.separator())
         menu.addItem(item(panel.isVisible ? "隐藏窗口  \(Shortcut.choices[preferences.shortcutIndex].label)" : "显示窗口  \(Shortcut.choices[preferences.shortcutIndex].label)", #selector(toggleWindow)))
         menu.addItem(.separator())
+        menu.addItem(item("鼠标穿透", #selector(toggleMousePassthrough), checked: preferences.mousePassthrough))
         menu.addItem(item("透明阅读背景", #selector(toggleTransparency), checked: preferences.transparent))
         let textColor = NSMenuItem(title: "字体颜色", action: nil, keyEquivalent: "")
         let colorMenu = NSMenu()
@@ -219,14 +228,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         textColor.submenu = colorMenu
         menu.addItem(textColor)
-        let paging = NSMenuItem(title: "翻页方式", action: nil, keyEquivalent: "")
-        let pagingMenu = NSMenu()
-        for (index, mode) in PageTurnMode.allCases.enumerated() {
-            pagingMenu.addItem(item(mode.label, #selector(changePageTurnMode(_:)), tag: index,
-                                     checked: preferences.pageTurnMode == mode))
-        }
-        paging.submenu = pagingMenu
-        menu.addItem(paging)
         let background = NSMenuItem(title: "阅读背景不透明度", action: nil, keyEquivalent: "")
         let backgroundMenu = NSMenu()
         for value in [0, 15, 35, 55, 72, 90, 100] {
@@ -250,23 +251,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         for (index, value) in Shortcut.choices.enumerated() {
             shortcutMenu.addItem(item(value.label, #selector(changeShortcut(_:)), tag: index, checked: preferences.shortcutIndex == index))
         }
-        shortcut.toolTip = "默认 ⌘↑ 全局显示／隐藏；按住只切换一次。"
+        shortcut.toolTip = "默认 \(Shortcut.choices[Shortcut.defaultIndex].label) 全局显示／隐藏；按住只切换一次。"
         shortcut.submenu = shortcutMenu
         menu.addItem(shortcut)
-        let hideIcon = item("隐藏菜单栏图标", #selector(toggleMenuIcon), checked: preferences.hideMenuIcon)
-        hideIcon.isEnabled = hotKey.isRegistered
+        let hideIcon = item("隐藏菜单栏图标", #selector(toggleMenuIcon),
+                            checked: preferences.hideMenuIcon && !preferences.mousePassthrough)
+        hideIcon.isEnabled = hotKey.isRegistered && !preferences.mousePassthrough
         menu.addItem(hideIcon)
         menu.addItem(.separator())
         menu.addItem(item("返回选书页（↓）", #selector(goHome)))
         let back = item("后退", #selector(goBack))
         back.isEnabled = webView.canGoBack
         menu.addItem(back)
-        menu.addItem(item("重新加载（⌘R）", #selector(reloadPage)))
+        menu.addItem(item("重新加载（⌥R）", #selector(reloadPage)))
         menu.addItem(item("使用说明", #selector(showHelp)))
         menu.addItem(item("退出轻读", #selector(quit)))
         appMenu = menu
         statusItem.menu = menu
-        statusItem.isVisible = !preferences.hideMenuIcon || !hotKey.isRegistered
+        statusItem.isVisible = preferences.mousePassthrough || !preferences.hideMenuIcon || !hotKey.isRegistered
         installApplicationMenu()
     }
 
@@ -275,11 +277,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     private func installApplicationMenu() {
+        func withOptionShortcut(_ item: NSMenuItem, _ key: String) -> NSMenuItem {
+            item.keyEquivalent = key
+            item.keyEquivalentModifierMask = .option
+            return item
+        }
         let main = NSMenu()
         let applicationItem = NSMenuItem()
         let application = NSMenu()
-        let quitItem = item("退出轻读", #selector(quit)); quitItem.keyEquivalent = "q"
-        application.addItem(quitItem)
+        application.addItem(withOptionShortcut(item("退出轻读", #selector(quit)), "q"))
         applicationItem.submenu = application
         main.addItem(applicationItem)
         let editItem = NSMenuItem()
@@ -287,15 +293,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         for (title, selector, key) in [("撤销", Selector(("undo:")), "z"), ("剪切", #selector(NSText.cut(_:)), "x"),
                                        ("复制", #selector(NSText.copy(_:)), "c"), ("粘贴", #selector(NSText.paste(_:)), "v"),
                                        ("全选", #selector(NSText.selectAll(_:)), "a")] {
-            edit.addItem(NSMenuItem(title: title, action: selector, keyEquivalent: key))
+            edit.addItem(withOptionShortcut(NSMenuItem(title: title, action: selector, keyEquivalent: ""), key))
         }
         editItem.submenu = edit
         main.addItem(editItem)
         let viewItem = NSMenuItem()
         let view = NSMenu(title: "阅读")
-        let settings = item("设置", #selector(openSettings(_:))); settings.keyEquivalent = ","
-        let hideItem = item("隐藏", #selector(hideWindow)); hideItem.keyEquivalent = "w"
-        let refresh = item("重新加载", #selector(reloadPage)); refresh.keyEquivalent = "r"
+        let settings = withOptionShortcut(item("设置", #selector(openSettings(_:))), ",")
+        let hideItem = withOptionShortcut(item("隐藏", #selector(hideWindow)), "w")
+        let refresh = withOptionShortcut(item("重新加载", #selector(reloadPage)), "r")
         let home = item("返回选书页（↓）", #selector(goHome))
         [home, settings, hideItem, refresh].forEach { view.addItem($0) }
         viewItem.submenu = view
@@ -304,15 +310,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     @objc private func toggleTransparency() { preferences.transparent.toggle(); applyAppearance(); refreshMenu() }
-    @objc private func changePageTurnMode(_ sender: NSMenuItem) {
-        guard PageTurnMode.allCases.indices.contains(sender.tag) else { return }
-        preferences.pageTurnMode = PageTurnMode.allCases[sender.tag]
-        applyPageTurnMode(); refreshMenu()
-    }
-
-    private func applyPageTurnMode() {
-        panel.wheelPagingEnabled = preferences.pageTurnMode == .wheel
-        mouseCloseButton.isHidden = !panel.wheelPagingEnabled
+    @objc private func toggleMousePassthrough() {
+        preferences.mousePassthrough.toggle()
+        panel.setMousePassthrough(preferences.mousePassthrough)
+        refreshMenu()
     }
     @objc private func changeTextColor(_ sender: NSMenuItem) {
         guard ReadingColor.allCases.indices.contains(sender.tag) else { return }
@@ -347,7 +348,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
     }
     @objc private func toggleMenuIcon() {
-        guard hotKey.isRegistered else { return }
+        guard hotKey.isRegistered, !preferences.mousePassthrough else { return }
         preferences.hideMenuIcon.toggle()
         refreshMenu()
     }
@@ -374,7 +375,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     @objc private func showHelp() {
         showWindow()
-        message("轻读", "登录后直接使用微信读书网页，进度和笔记由网页同步。\n\n全局 \(Shortcut.choices[preferences.shortcutIndex].label)：隐藏／恢复\n聚焦轻读时：↑ 隐藏　↓ 返回选书页　←／→：上一页／下一页　⌘W：隐藏　⌘,：设置　⌘R：刷新\n按住 Option 拖动阅读区移动窗口，拖动窗口边缘缩放。设置自动保存，重启后继续沿用。\n\n背景透明只适配阅读页；书架、登录框保留原样。某些画布阅读模式可能仍有底色，可调整整个窗口不透明度或恢复易读外观。\n\n隐藏菜单图标后，再次从 Finder 打开 app 可恢复入口。应用进程仍会出现在活动监视器中。")
+        message("轻读", "登录后直接使用微信读书网页，进度和笔记由网页同步。\n\n全局 \(Shortcut.choices[preferences.shortcutIndex].label)：隐藏／恢复\n聚焦轻读时：↑ 隐藏　↓ 返回选书页　←／→：上一页／下一页　⌥W：隐藏　⌥,：设置　⌥R：刷新　⌥Q：退出\n阅读页向上滚动翻上一页，向下滚动翻下一页。点击右上角 × 隐藏窗口。\n直接拖动窗口顶部中央的短横线移动窗口，拖动窗口边缘缩放。菜单栏「鼠标穿透」开启后可点击书页后面的窗口，从同一入口关闭可恢复鼠标交互。设置自动保存，重启后继续沿用。\n\n背景透明只适配阅读页；书架、登录框保留原样。某些画布阅读模式可能仍有底色，可调整整个窗口不透明度或恢复易读外观。\n\n隐藏菜单图标后，再次从 Finder 打开 app 可恢复入口。应用进程仍会出现在活动监视器中。")
     }
 
     private func message(_ title: String, _ text: String) {
@@ -393,10 +394,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { loadingFailed(error) }
     private func loadingFailed(_ error: Error) {
         guard (error as NSError).code != NSURLErrorCancelled else { return }
-        pageStatus = "加载失败，请检查网络后按 ⌘R 刷新"
+        pageStatus = "加载失败，请检查网络后按 ⌥R 刷新"
     }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        pageStatus = "网页进程已停止，请按 ⌘R 刷新"
+        pageStatus = "网页进程已停止，请按 ⌥R 刷新"
     }
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {

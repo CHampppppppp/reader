@@ -25,8 +25,8 @@ struct HotKeyTests {
         check(press.update(pressed: true), "Next press after release triggers")
         let arrow = GlobalHotKey()
         let status = arrow.register(Shortcut.choices[Shortcut.defaultIndex])
-        check(status == noErr || status == OSStatus(eventHotKeyExistsErr), "Plain Command + Up Arrow is supported or already reserved")
-        print(status == noErr ? "PASS: Command + Up Arrow native registration" : "SKIP: Command + Up Arrow already reserved by a running app")
+        check(status == noErr || status == OSStatus(eventHotKeyExistsErr), "Option + Up Arrow is supported or already reserved")
+        print(status == noErr ? "PASS: Option + Up Arrow native registration" : "SKIP: Option + Up Arrow already reserved by a running app")
         print("PASS: native shortcut conflict, retry and repeat suppression checks")
         withExtendedLifetime(candidate) {}
     }

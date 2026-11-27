@@ -28,8 +28,9 @@ struct ReaderPolicyTests {
         check(Set(Shortcut.choices.map { "\($0.keyCode):\($0.modifiers)" }).count == Shortcut.choices.count,
               "Distinct shortcuts")
         check(Shortcut.choices[Shortcut.defaultIndex].keyCode == UInt32(kVK_UpArrow)
-              && Shortcut.choices[Shortcut.defaultIndex].modifiers == UInt32(cmdKey), "Default is Command + Up Arrow")
-        check(Shortcut.choices.allSatisfy { $0.modifiers != 0 }, "Global shortcuts always require modifiers")
+              && Shortcut.choices[Shortcut.defaultIndex].modifiers == UInt32(optionKey), "Default is Option + Up Arrow")
+        check(Shortcut.choices.allSatisfy { ($0.modifiers & UInt32(optionKey | cmdKey)) == UInt32(optionKey) },
+              "Global shortcuts use Option without Command")
         check(ReaderPolicy.pageZoom(for: URL(string: reading)) == 1, "Reader uses full-size scale")
         check(ReaderPolicy.pageZoom(for: ReaderPolicy.home) == 1, "Bookstore keeps normal scale")
         check(ReaderPolicy.pageZoom(for: URL(string: "https://weread.qq.com.evil.test/web/reader/123")) == 1, "Other hosts keep normal scale")
@@ -37,8 +38,17 @@ struct ReaderPolicyTests {
         let suite = "reader-color-tests-\(UUID().uuidString)"
         guard let store = UserDefaults(suiteName: suite) else { fatalError("Cannot create isolated preferences") }
         let preferences = Preferences(store: store)
+        check(!preferences.mousePassthrough, "Mouse passthrough defaults off")
+        preferences.mousePassthrough = true
+        check(Preferences(store: store).mousePassthrough, "Enabled mouse passthrough survives restart")
+        preferences.mousePassthrough = false
+        check(!Preferences(store: store).mousePassthrough, "Disabled mouse passthrough survives restart")
         store.set(3, forKey: "shortcutIndex.v3")
-        check(preferences.shortcutIndex == Shortcut.defaultIndex, "Old shortcut migrates to Command + Up Arrow")
+        check(preferences.shortcutIndex == Shortcut.defaultIndex, "Older shortcut falls back to Option + Up Arrow")
+        store.set(3, forKey: "shortcutIndex.v4")
+        check(Shortcut.choices[preferences.shortcutIndex].keyCode == UInt32(kVK_ANSI_0)
+              && Shortcut.choices[preferences.shortcutIndex].modifiers == UInt32(optionKey),
+              "Saved Command + 0 choice maps to Option + 0")
         preferences.shortcutIndex = 0
         check(Preferences(store: store).shortcutIndex == 0, "Later shortcut choice survives restart")
         check(preferences.textColor == .gold, "Existing preferences default to gold")
@@ -48,11 +58,6 @@ struct ReaderPolicyTests {
         }
         store.set("invalid-color", forKey: "textColor")
         check(preferences.textColor == .gold, "Invalid color falls back to gold")
-        check(preferences.pageTurnMode == .keyboard, "Keyboard is default paging mode")
-        preferences.pageTurnMode = .wheel
-        check(Preferences(store: store).pageTurnMode == .wheel, "Paging mode persists")
-        store.set("invalid", forKey: "pageTurnMode")
-        check(preferences.pageTurnMode == .keyboard, "Invalid paging mode falls back")
         print("PASS: \(checks) policy checks")
     }
 }

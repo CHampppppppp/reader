@@ -73,7 +73,7 @@
     .readerChapterContent .renderTargetContent p:last-child {
       margin-bottom: 0 !important;
     }
-    .readerChapterContent,
+    /* Chapter-level text fill would also be inherited by WeRead's comment popups. */
     .readerChapterContent .renderTargetContent,
     .readerChapterContent .renderTargetContent :is(p, span, div, a, h1, h2, h3, h4, h5, h6, pre, code),
     .readerChapterContent .renderTargetPageInfo_header,
