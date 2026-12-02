@@ -9,15 +9,22 @@ final class SmokeDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate
     private var didStart = false
     private var webCompleted = false
     private var hiddenDuringWork = false
+    private var previousApp: NSRunningApplication?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Isolated, offscreen fixture: no website, account, cookies, or user preferences.
         window = ReadingPanel(contentRect: NSRect(x: -10000, y: -10000, width: 400, height: 400),
-                         styleMask: [.borderless, .resizable], backing: .buffered, defer: false)
+                         styleMask: [.borderless, .resizable, .nonactivatingPanel], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.userContentController.add(self, name: "busyStarted")
+        guard let template = try? String(contentsOfFile: "Resources/appearance.js", encoding: .utf8) else {
+            fail("Cannot load wheel routing script")
+        }
+        let script = template.replacingOccurrences(of: "__READER_SETTINGS__", with: "{transparent:true,opacity:0}")
+        configuration.userContentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart,
+                                                                         forMainFrameOnly: true))
         webView = WKWebView(frame: window.contentView!.bounds, configuration: configuration)
         webView.navigationDelegate = self
         let content = NSView(frame: webView.frame)
@@ -29,8 +36,18 @@ final class SmokeDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate
         content.addSubview(dragHandle)
         window.contentView = content
         window.wheelContentView = webView
+        window.isReadingPage = { true }
         window.orderFrontRegardless()
-        webView.loadHTMLString("<html><body>Isolated window lifecycle test</body></html>", baseURL: nil)
+        webView.loadHTMLString("""
+        <html><body><main class="readerChapterContent" style="height:300px;overflow-y:auto">
+          <p style="height:420px">Isolated window lifecycle test</p>
+          <section class="reader_float_review_with_range_panel_wrapper" style="position:absolute;left:20px;top:20px">
+            <div class="reviews_panel" style="width:100px;height:80px;overflow-y:auto">
+              <div style="height:400px">Comment list</div>
+            </div>
+          </section>
+        </main></body></html>
+        """, baseURL: URL(string: "https://weread.qq.com/web/reader/local-fixture"))
         DispatchQueue.main.asyncAfter(deadline: .now() + 15) { self.fail("Timed out") }
     }
 
@@ -48,10 +65,71 @@ final class SmokeDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate
                         self.fail("Native wheel page keys did not reach WebKit")
                     }
                     print("PASS: native wheel page keys reach WebKit once each")
-                    self.testWindowDrag()
+                    self.testWheelRouting()
                 }
             }
         }
+    }
+
+    private func testWheelRouting() {
+        previousApp = NSWorkspace.shared.frontmostApplication
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKey()
+        let deadline = Date().addingTimeInterval(2)
+        while !NSApp.isActive && Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
+        guard NSApp.isActive, window.isKeyWindow else {
+            fail("Wheel fixture requires focus (active: \(NSApp.isActive), key: \(window.isKeyWindow))")
+        }
+        sendWheel(atX: 40, y: 40, lines: -8)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            self.webView.evaluateJavaScript("document.querySelector('.reviews_panel').scrollTop > 0 && pageKeys.length === 2") { result, _ in
+                guard result as? Bool == true else { self.fail("Comment wheel must scroll the list without a page key") }
+                self.testCommentBoundary()
+            }
+        }
+    }
+
+    private func testCommentBoundary() {
+        webView.evaluateJavaScript("""
+            const list = document.querySelector('.reviews_panel');
+            list.scrollTop = 10000;
+            const topReviews = document.createElement('div');
+            topReviews.className = 'reader_float_top_reviews_panel_wrapper';
+            topReviews.innerHTML = '<div class="top_reviews_panel" style="position:absolute;left:150px;top:20px;width:50px;height:80px;overflow:hidden">Comments</div>';
+            document.body.append(topReviews);
+            !window.qingduCanPageWithWheel(170, 40);
+            """) { result, error in
+            guard error == nil, result as? Bool == true else { self.fail("Top reviews panel must not be a page turn target") }
+            self.sendWheel(atX: 40, y: 40, lines: -8)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                self.webView.evaluateJavaScript("pageKeys.length === 2") { result, _ in
+                    guard result as? Bool == true else { self.fail("Comment wheel must not page at the list boundary") }
+                    self.testBodyWheel()
+                }
+            }
+        }
+    }
+
+    private func testBodyWheel() {
+        sendWheel(atX: 220, y: 40, lines: -8)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            self.webView.evaluateJavaScript("pageKeys.length === 3 && pageKeys.at(-1) === 'ArrowRight'") { result, _ in
+                guard result as? Bool == true else { self.fail("Body wheel must send the native page key") }
+                self.previousApp?.activate(options: [])
+                print("PASS: comment wheel scrolls the list without paging at its boundary and body wheel turns the page")
+                self.testWindowDrag()
+            }
+        }
+    }
+
+    private func sendWheel(atX x: CGFloat, y: CGFloat, lines: Int32) {
+        guard let screen = NSScreen.screens.first,
+              let raw = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1,
+                                wheel1: lines, wheel2: 0, wheel3: 0) else { fail("Cannot create a wheel event") }
+        // An unattached CGEvent uses screen coordinates. Match the local coordinates used by sendEvent.
+        raw.location = CGPoint(x: x, y: screen.frame.height - window.contentView!.bounds.height + y)
+        guard let event = NSEvent(cgEvent: raw) else { fail("Cannot convert the wheel event") }
+        window.sendEvent(event)
     }
 
     private func testWindowDrag() {

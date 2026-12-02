@@ -32,6 +32,8 @@ internal sealed class ReadingWindow : Window
     private readonly Forms.ToolStripMenuItem mousePassthroughMenu = new("鼠标穿透");
     private readonly WheelPagingState wheelState = new();
     private bool pageTurnPending;
+    private int wheelLookups;
+    private int wheelGeneration;
     private string? appearanceTemplate;
     private string? appearanceScriptId;
     private GlobalHotKey? hotKey;
@@ -97,7 +99,7 @@ internal sealed class ReadingWindow : Window
         surface.Children.Add(mouseCloseButton);
         Content = surface;
         browser.PreviewMouseWheel += OnMouseWheel;
-        Deactivated += (_, _) => wheelState.Reset();
+        Deactivated += (_, _) => ResetWheelPaging();
         var menu = new Forms.ContextMenuStrip();
         menu.Items.Add("显示 / 隐藏（Ctrl + ↑）", null, (_, _) => ToggleVisibility()).ToolTipText = "全局 Ctrl + ↑ 显示／隐藏；按住只切换一次。";
         if (website)
@@ -202,13 +204,10 @@ internal sealed class ReadingWindow : Window
             core.NewWindowRequested += (_, e) => e.Handled = true;
             core.PermissionRequested += (_, e) => e.State = CoreWebView2PermissionState.Deny;
             core.DownloadStarting += (_, e) => e.Cancel = true;
-            core.SourceChanged += (_, _) =>
-            {
-                if (!IsReaderPage) wheelState.Reset();
-            };
+            core.SourceChanged += (_, _) => ResetWheelPaging();
             core.NavigationStarting += (_, e) =>
             {
-                wheelState.Reset();
+                ResetWheelPaging();
                 if (!Uri.TryCreate(e.Uri, UriKind.Absolute, out var uri) || uri.Scheme != "https" ||
                     uri.Host != "weread.qq.com" || uri.Port != 443 || uri.UserInfo.Length != 0 ||
                     (!website && e.Uri != FixtureUrl)) e.Cancel = true;
@@ -321,7 +320,7 @@ internal sealed class ReadingWindow : Window
 
         mousePassthroughMenu.Checked = enabled;
         if (UsesClearBackground) Background = ClearBackground;
-        wheelState.Reset();
+        ResetWheelPaging();
         return true;
     }
 
@@ -341,20 +340,62 @@ internal sealed class ReadingWindow : Window
         uri.Host == "weread.qq.com" && uri.Port == 443 && uri.UserInfo.Length == 0 &&
         uri.AbsolutePath.StartsWith("/web/reader/", StringComparison.Ordinal);
 
+    private bool CanPageWithWheel => !closed && IsActive && IsEnabled && IsVisible &&
+        !mousePassthroughMenu.Checked && IsReaderPage;
+
+    private void ResetWheelPaging()
+    {
+        wheelState.Reset();
+        wheelGeneration++;
+    }
+
+    private void ClearWheelMotion()
+    {
+        wheelState.ClearMotion();
+        wheelGeneration++;
+    }
+
     private async void OnMouseWheel(object sender, MouseWheelEventArgs e)
     {
         if (mousePassthroughMenu.Checked) { e.Handled = true; return; }
-        if (!IsReaderPage)
-        { wheelState.Reset(); return; }
-        if (Keyboard.Modifiers != ModifierKeys.None) { wheelState.ClearMotion(); return; }
-        e.Handled = true;
-        bool eligible = !closed && IsActive && IsEnabled && IsVisible;
-        int? direction = wheelState.Consume(e.Delta, Environment.TickCount64 / 1000.0, eligible);
-        if (direction is null || pageTurnPending) return;
+        if (!IsReaderPage) { ResetWheelPaging(); return; }
+        if (Keyboard.Modifiers != ModifierKeys.None) { ClearWheelMotion(); return; }
+        if (!CanPageWithWheel) { ResetWheelPaging(); e.Handled = true; return; }
+
+        // Leave the original event unhandled so the browser can scroll the comment list.
+        await TryPageWithWheelAsync(e.GetPosition(browser), e.Delta);
+    }
+
+    private async Task TryPageWithWheelAsync(Point position, int delta)
+    {
+        if (delta == 0 || browser.CoreWebView2 is not { } core) return;
+        // Bound outstanding hit tests if the web process is too busy to keep up with input.
+        if (wheelLookups >= 16) { ClearWheelMotion(); return; }
+
+        long received = Environment.TickCount64;
+        int generation = wheelGeneration;
+        double x = position.X / browser.ZoomFactor;
+        double y = position.Y / browser.ZoomFactor;
+        string hitTest = FormattableString.Invariant($"window.qingduCanPageWithWheel?.({x}, {y}) === true");
+        string canPage;
+        wheelLookups++;
+        try { canPage = await core.ExecuteScriptAsync(hitTest); }
+        catch (InvalidOperationException) { return; } // WebView closed during the hit test.
+        catch (System.Runtime.InteropServices.COMException) { return; }
+        finally { wheelLookups--; }
+
+        if (generation != wheelGeneration || !CanPageWithWheel) return;
+        if (canPage != "true" || Environment.TickCount64 - received >= 300)
+        {
+            wheelState.ClearMotion();
+            return;
+        }
+
+        int? direction = wheelState.Consume(delta, received / 1000.0, true);
+        if (direction is null || pageTurnPending || !browser.Focus()) return;
         pageTurnPending = true;
         try
         {
-            if (!eligible || !browser.Focus() || browser.CoreWebView2 is not { } core) return;
             bool next = direction > 0;
             string key = next ? "ArrowRight" : "ArrowLeft";
             int code = next ? 39 : 37;
@@ -374,7 +415,7 @@ internal sealed class ReadingWindow : Window
     private void HideReader()
     {
         Hide();
-        wheelState.Reset();
+        ResetWheelPaging();
     }
 
     internal void ToggleVisibility()

@@ -1,5 +1,33 @@
 (function installAppearance() {
   if (location.protocol !== 'https:' || location.hostname !== 'weread.qq.com') return;
+  const commentPanel = '.reader_float_review_with_range_panel_wrapper, .reviews_panel, ' +
+    '.reader_float_top_reviews_panel_wrapper .top_reviews_panel, .reader_float_panel_reviewDetail, ' +
+    '.comment_detail_float_panel_reviewDetail, .readerReviewDetailPanel';
+  if (!window.qingduCanPageWithWheel) {
+    const readerRoot = '.readerChapterContent, .wr_horizontalReader';
+    const isPageTarget = target => {
+      if (!(target instanceof Element) || target.closest(commentPanel)) return false;
+      for (let element = target; element && element !== document.body && element !== document.documentElement;
+           element = element.parentElement) {
+        if (element.scrollHeight > element.clientHeight &&
+            /^(auto|scroll|overlay)$/.test(getComputedStyle(element).overflowY) &&
+            !element.matches(readerRoot) && !element.querySelector(readerRoot)) return false;
+      }
+      return true;
+    };
+
+    window.qingduCanPageWithWheel = (x, y) =>
+      location.pathname.startsWith('/web/reader/') && isPageTarget(document.elementFromPoint(x, y));
+
+    // The native window owns vertical wheel input over the book.
+    window.addEventListener('wheel', event => {
+      if (!location.pathname.startsWith('/web/reader/') ||
+          event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+          Math.abs(event.deltaY) <= Math.abs(event.deltaX) || !isPageTarget(event.target)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }, {capture: true, passive: false});
+  }
   // WebView2 can run document-created scripts before the parser creates <html>.
   // Observe only until that first node exists, before page scripts measure text.
   if (!document.documentElement) {

@@ -85,7 +85,7 @@ internal static class PrototypeChecks
             """);
         Check(result == "true", "DOM appearance and first measurement");
         await VerifyWindowMoveAsync(window, core);
-        await VerifyDefaultWheelAsync(window, browser);
+        await VerifyWheelRoutingAsync(window, browser);
         var closeButton = ((Grid)window.Content).Children.OfType<Button>().Single();
         Check(closeButton.IsVisible, "mouse hide button is visible by default");
         closeButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -250,7 +250,7 @@ internal static class PrototypeChecks
         finally { target.Close(); }
     }
 
-    private static async Task VerifyDefaultWheelAsync(ReadingWindow window, WebView2CompositionControl browser)
+    private static async Task VerifyWheelRoutingAsync(ReadingWindow window, WebView2CompositionControl browser)
     {
         var core = browser.CoreWebView2;
         var wheelTurn = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -261,6 +261,7 @@ internal static class PrototypeChecks
         }
 
         core.WebMessageReceived += OnMessage;
+        var cursor = System.Windows.Forms.Cursor.Position;
         try
         {
             await core.ExecuteScriptAsync("""
@@ -273,16 +274,54 @@ internal static class PrototypeChecks
                 Console.WriteLine("SKIP: default wheel routing requires focus and no keyboard modifiers");
                 return;
             }
-            var wheel = new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, -120)
+            await core.ExecuteScriptAsync("""
+                const popup = document.querySelector('#rangeReviewFixture').content.firstElementChild.cloneNode(true);
+                document.body.append(popup);
+                const comments = popup.querySelector('.reviews_panel');
+                comments.style.cssText = 'left:20px;top:20px;width:120px;height:80px;overflow-y:auto';
+                const filler = document.createElement('div');
+                filler.style.height = '400px';
+                comments.append(filler);
+                """);
+            var point = browser.PointToScreen(new System.Windows.Point(40, 40));
+            System.Windows.Forms.Cursor.Position = new System.Drawing.Point((int)point.X, (int)point.Y);
+            void RaiseWheel()
             {
-                RoutedEvent = UIElement.PreviewMouseWheelEvent
-            };
-            browser.RaiseEvent(wheel);
-            Check(wheel.Handled && await wheelTurn.Task.WaitAsync(TimeSpan.FromSeconds(3)) &&
+                var wheel = new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, -120)
+                {
+                    RoutedEvent = UIElement.PreviewMouseWheelEvent
+                };
+                browser.RaiseEvent(wheel);
+                Check(!wheel.Handled, "focused wheel can reach the WebView");
+            }
+
+            RaiseWheel();
+            Check(await core.ExecuteScriptAsync("window.turns === 1") == "true", "comment wheel does not page");
+
+            await core.CallDevToolsProtocolMethodAsync("Input.dispatchMouseEvent",
+                """{"type":"mouseWheel","x":40,"y":40,"deltaX":0,"deltaY":150}""");
+            for (int attempt = 0; attempt < 10; attempt++)
+            {
+                if (await core.ExecuteScriptAsync("document.querySelector('.reviews_panel').scrollTop > 0") == "true") break;
+                await Task.Delay(30);
+            }
+            Check(await core.ExecuteScriptAsync("document.querySelector('.reviews_panel').scrollTop > 0") == "true",
+                "comment wheel can scroll the list");
+            await core.ExecuteScriptAsync("document.querySelector('.reviews_panel').scrollTop = 10000");
+            RaiseWheel();
+            Check(await core.ExecuteScriptAsync("window.turns === 1") == "true", "comment wheel at the bottom does not page");
+            await core.ExecuteScriptAsync("document.querySelector('.reader_float_review_with_range_panel_wrapper').remove()");
+
+            RaiseWheel();
+            Check(await wheelTurn.Task.WaitAsync(TimeSpan.FromSeconds(3)) &&
                 await core.ExecuteScriptAsync("window.turns === 2") == "true",
-                "default routed wheel sends a page key to the fixture");
+                "body wheel sends a page key to the fixture");
         }
-        finally { core.WebMessageReceived -= OnMessage; }
+        finally
+        {
+            System.Windows.Forms.Cursor.Position = cursor;
+            core.WebMessageReceived -= OnMessage;
+        }
     }
 
     private static void VerifyGlyphAlpha(Bitmap bitmap, double scale, double[] positions)

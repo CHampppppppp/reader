@@ -84,6 +84,8 @@ final class ReadingPanel: NSPanel {
     var isReadingPage: (() -> Bool)?
     weak var wheelContentView: NSView?
     private var wheelState = WheelPagingState()
+    private var wheelLookups = 0
+    private var wheelGeneration = 0
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 
@@ -124,7 +126,20 @@ final class ReadingPanel: NSPanel {
         resetWheelPaging()
     }
 
-    func resetWheelPaging() { wheelState.reset() }
+    func resetWheelPaging() {
+        wheelState.reset()
+        wheelGeneration += 1
+    }
+
+    private func clearWheelMotion() {
+        wheelState.clearMotion()
+        wheelGeneration += 1
+    }
+
+    private var canPageWithWheel: Bool {
+        NSApp.isActive && isKeyWindow && isVisible && !ignoresMouseEvents &&
+            attachedSheet == nil && NSApp.modalWindow == nil && isReadingPage?() == true
+    }
 
     override func resignKey() {
         resetWheelPaging()
@@ -140,16 +155,38 @@ final class ReadingPanel: NSPanel {
         }
         guard event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
               abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX) else {
-            wheelState.clearMotion()
+            clearWheelMotion()
             return false
         }
-        let eligible = NSApp.isActive && isKeyWindow && attachedSheet == nil && NSApp.modalWindow == nil
-        if let direction = wheelState.consume(delta: Double(event.scrollingDeltaY), precise: event.hasPreciseScrollingDeltas,
-            momentum: !event.momentumPhase.isEmpty, time: event.timestamp, eligible: eligible) {
-            sendPageKey(next: direction > 0, timestamp: event.timestamp)
+        // Block background-window scrolling before letting the live page receive the wheel.
+        guard canPageWithWheel else { resetWheelPaging(); return true }
+        guard event.momentumPhase.isEmpty, let browser = view as? WKWebView else { return false }
+        // Bound outstanding hit tests if the web process is too busy to keep up with input.
+        guard wheelLookups < 16 else { clearWheelMotion(); return false }
+
+        let point = browser.convert(event.locationInWindow, from: nil)
+        let x = (point.x - browser.bounds.minX) / browser.pageZoom
+        let y = (browser.isFlipped ? point.y - browser.bounds.minY : browser.bounds.maxY - point.y) / browser.pageZoom
+        let timestamp = event.timestamp
+        let received = ProcessInfo.processInfo.systemUptime
+        let delta = Double(event.scrollingDeltaY)
+        let precise = event.hasPreciseScrollingDeltas
+        let generation = wheelGeneration
+        wheelLookups += 1
+        browser.evaluateJavaScript("window.qingduCanPageWithWheel?.(\(x), \(y)) === true") { [weak self] result, _ in
+            guard let self else { return }
+            self.wheelLookups -= 1
+            guard self.wheelGeneration == generation, self.canPageWithWheel else { return }
+            guard result as? Bool == true, ProcessInfo.processInfo.systemUptime - received < 0.3 else {
+                self.wheelState.clearMotion()
+                return
+            }
+            if let direction = self.wheelState.consume(delta: delta, precise: precise, momentum: false,
+                                                       time: timestamp, eligible: true) {
+                self.sendPageKey(next: direction > 0, timestamp: timestamp)
+            }
         }
-        // Unfocused wheel events over the reader must not scroll/turn it.
-        return true
+        return false
     }
 
     func sendPageKey(next: Bool, timestamp: TimeInterval) {

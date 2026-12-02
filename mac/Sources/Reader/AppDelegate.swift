@@ -133,6 +133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         loadingObservation = webView.observe(\.isLoading, options: [.new]) { [weak self] view, _ in
             guard let self else { return }
             if view.isLoading {
+                self.panel.resetWheelPaging()
                 self.pageStatus = "正在加载…"
             } else {
                 self.pageStatus = "轻读 · \(Shortcut.choices[self.preferences.shortcutIndex].label) 隐藏"
@@ -375,7 +376,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     @objc private func showHelp() {
         showWindow()
-        message("轻读", "登录后直接使用微信读书网页，进度和笔记由网页同步。\n\n全局 \(Shortcut.choices[preferences.shortcutIndex].label)：隐藏／恢复\n聚焦轻读时：↑ 隐藏　↓ 返回选书页　←／→：上一页／下一页　⌥W：隐藏　⌥,：设置　⌥R：刷新　⌥Q：退出\n阅读页向上滚动翻上一页，向下滚动翻下一页。点击右上角 × 隐藏窗口。\n直接拖动窗口顶部中央的短横线移动窗口，拖动窗口边缘缩放。菜单栏「鼠标穿透」开启后可点击书页后面的窗口，从同一入口关闭可恢复鼠标交互。设置自动保存，重启后继续沿用。\n\n背景透明只适配阅读页；书架、登录框保留原样。某些画布阅读模式可能仍有底色，可调整整个窗口不透明度或恢复易读外观。\n\n隐藏菜单图标后，再次从 Finder 打开 app 可恢复入口。应用进程仍会出现在活动监视器中。")
+        message("轻读", "登录后直接使用微信读书网页，进度和笔记由网页同步。\n\n全局 \(Shortcut.choices[preferences.shortcutIndex].label)：隐藏／恢复\n聚焦轻读时：↑ 隐藏　↓ 返回选书页　←／→：上一页／下一页　⌥W：隐藏　⌥,：设置　⌥R：刷新　⌥Q：退出\n正文向上滚动翻上一页，向下滚动翻下一页。评论区可直接滚动浏览。点击右上角 × 隐藏窗口。\n直接拖动窗口顶部中央的短横线移动窗口，拖动窗口边缘缩放。菜单栏「鼠标穿透」开启后可点击书页后面的窗口，从同一入口关闭可恢复鼠标交互。设置自动保存，重启后继续沿用。\n\n背景透明只适配阅读页；书架、登录框保留原样。某些画布阅读模式可能仍有底色，可调整整个窗口不透明度或恢复易读外观。\n\n隐藏菜单图标后，再次从 Finder 打开 app 可恢复入口。应用进程仍会出现在活动监视器中。")
     }
 
     private func message(_ title: String, _ text: String) {
